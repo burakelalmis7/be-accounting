@@ -60,8 +60,8 @@ function renderAttachmentList(attachments, compact=false) {
 
 function addDays(dateString, days) {
   if (!dateString) return '';
-  const d = new Date(dateString + 'T00:00:00');
-  d.setDate(d.getDate() + (parseInt(days,10) || 0));
+  const d = new Date(dateString + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + (parseInt(days,10) || 0));
   return dateStr(d);
 }
 function moneyRound(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }
@@ -136,6 +136,7 @@ function showToast(msg, type='info') {
 
 function openModal(titleText, bodyHTML, footerHTML='', size='default') {
   const container = document.getElementById('modal-container');
+  container.firstElementChild?.dispatchEvent(new Event('modalclose'));
   container.innerHTML = `
     <div class="modal-overlay" id="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal ${size==='wide' ? 'modal-wide' : ''}">
@@ -148,7 +149,11 @@ function openModal(titleText, bodyHTML, footerHTML='', size='default') {
       </div>
     </div>`;
 }
-function closeModal() { document.getElementById('modal-container').innerHTML = ''; }
+function closeModal() {
+  const container = document.getElementById('modal-container');
+  container.firstElementChild?.dispatchEvent(new Event('modalclose'));
+  container.replaceChildren();
+}
 
 function confirm(msg, onYes) {
   window.__confirmAction = typeof onYes === 'function' ? onYes : null;

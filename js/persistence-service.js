@@ -14,7 +14,7 @@ const Persistence = (() => {
   async function all(table, query) { let from = 0, rows = []; while (true) { const { data, error } = await query().range(from, from + PAGE_SIZE - 1); if (error) throw error; rows = rows.concat(data || []); if (!data || data.length < PAGE_SIZE) return rows; from += PAGE_SIZE; } }
   function fromRow(row) {
     return { ...row.data, id: row.id, version: row.version, createdAt: row.created_at, updatedAt: row.updated_at, companyId: row.company_id,
-      ...(row.kind ? { kind: row.kind, number: row.number, invoiceNumber: row.number, issueDate: row.issue_date, counterpartyId: row.counterparty_id, linkedTransactionId: row.linked_transaction_id, status: row.status } : {}),
+      ...(row.kind ? { kind: row.kind, number: row.number, invoiceNumber: row.number, issueDate: row.issue_date, counterpartyId: row.counterparty_id, linkedTransactionId: row.linked_transaction_id, status: row.status ?? row.data?.status } : {}),
       ...(row.type ? { date: row.date, type: row.type, counterpartyId: row.counterparty_id, invoiceRef: row.invoice_ref, netAmount: Number(row.net_amount), vatAmount: Number(row.vat_amount), grossAmount: Number(row.gross_amount) } : {}) };
   }
   async function loadState() {
@@ -40,11 +40,11 @@ const Persistence = (() => {
   }
   async function saveEntity(collection, entity) {
     const client = requireClient(); const table = entityTable[collection]; if (!table) throw new Error(`Unbekannter Datensatztyp ${collection}`);
-    const payload = row(collection, entity); if (collection === 'invoicesIssued' || collection === 'invoicesReceived') { payload.kind = collection === 'invoicesIssued' ? 'issued' : 'received'; payload.number = entity.number; payload.issue_date = entity.issueDate; payload.counterparty_id = entity.counterpartyId || null; }
+    const payload = row(collection, entity); if (collection === 'invoicesIssued' || collection === 'invoicesReceived') { payload.kind = collection === 'invoicesIssued' ? 'issued' : 'received'; payload.number = entity.number; payload.issue_date = entity.issueDate; payload.counterparty_id = entity.counterpartyId || null; payload.status = entity.status; }
     if (!entity.version) { const { data, error } = await client.from(table).insert(payload).select().single(); if (error) throw error; return fromRow(data); }
     const update = { data: payload.data, idempotency_key: payload.idempotency_key };
     if (collection === 'transactions') Object.assign(update, { date: payload.date, type: payload.type, counterparty_id: payload.counterparty_id, invoice_ref: payload.invoice_ref, net_amount: payload.net_amount, vat_amount: payload.vat_amount, gross_amount: payload.gross_amount });
-    if (collection === 'invoicesIssued' || collection === 'invoicesReceived') Object.assign(update, { kind: payload.kind, number: payload.number, issue_date: payload.issue_date, counterparty_id: payload.counterparty_id });
+    if (collection === 'invoicesIssued' || collection === 'invoicesReceived') Object.assign(update, { kind: payload.kind, number: payload.number, issue_date: payload.issue_date, counterparty_id: payload.counterparty_id, status: payload.status });
     const { data, error } = await client.from(table).update(update).eq('id', entity.id).eq('company_id', companyId).eq('version', entity.version).select().maybeSingle();
     if (error) throw error; if (!data) { const conflict = new Error('Neuere Version vorhanden'); conflict.code = 'VERSION_CONFLICT'; throw conflict; } return fromRow(data);
   }
@@ -52,7 +52,7 @@ const Persistence = (() => {
     const client = requireClient(); const { data, error } = await client.from('settings').upsert({ company_id: companyId, data: state.settings, company_snapshot: state.company }, { onConflict: 'company_id' }).select().single(); if (error) throw error; return data;
   }
   async function saveIssuedInvoice(invoice) {
-    const client = requireClient(); const payload = { ...invoice, companyId, idempotencyKey: invoice.idempotencyKey || crypto.randomUUID() }; const { data, error } = await client.rpc('save_issued_invoice', { p_invoice: payload, p_expected_version: invoice.version || null, p_idempotency_key: payload.idempotencyKey }); if (error) { if (error.message?.includes('VERSION_CONFLICT')) { const conflict = new Error('Neuere Version vorhanden'); conflict.code = 'VERSION_CONFLICT'; throw conflict; } throw error; } return { invoice: fromRow(data.invoice), transactionId: data.transactionId };
+    const client = requireClient(); const payload = { ...invoice, companyId, idempotencyKey: invoice.idempotencyKey || crypto.randomUUID() }; const { data, error } = await client.rpc('save_issued_invoice', { p_invoice: payload, p_expected_version: invoice.version || null, p_idempotency_key: payload.idempotencyKey }); if (error) { if (error.message?.includes('VERSION_CONFLICT')) { const conflict = new Error('Neuere Version vorhanden'); conflict.code = 'VERSION_CONFLICT'; throw conflict; } throw error; } return { invoice: fromRow(data.invoice), transaction: data.transaction ? fromRow(data.transaction) : null };
   }
   async function deleteEntity(collection, entity) { const client = requireClient(); const table = entityTable[collection]; const { error } = await client.from(table).delete().eq('id', entity.id).eq('company_id', companyId).eq('version', entity.version); if (error) throw error; }
   return { findCompany, loadState, saveEntity, saveIssuedInvoice, saveSettings, deleteEntity, currentCompanyId };

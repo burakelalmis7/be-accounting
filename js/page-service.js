@@ -152,15 +152,39 @@ function applyTxDraftSnapshot(snapshot) {
   txFormCalcVat(); syncDeductibleLock();
 }
 function bindDraftAutoSave(kind, recordId, version, statusId, snapshot, apply) {
-  let active = true; let dirty = false; let lastSave = 0;
-  const write = () => { if (!active || !dirty) return; dirty=false; lastSave=Date.now(); Drafts.schedule(kind, recordId, snapshot, version, statusId); };
-  document.querySelectorAll('#modal-container input, #modal-container select, #modal-container textarea').forEach(el => {
-    if (el.type !== 'file') el.addEventListener('input', () => { dirty=true; Drafts.setStatus(statusId, 'dirty', 'Ungespeicherte Änderungen'); Drafts.schedule(kind, recordId, snapshot, version, statusId); });
-    el.addEventListener('change', () => { dirty=true; Drafts.schedule(kind, recordId, snapshot, version, statusId); });
+  const overlay = document.getElementById('modal-overlay');
+  const status = document.getElementById(statusId);
+  if (!overlay || !status) return;
+  let flush;
+  let recovery;
+  function changed(event) {
+    if (!event.target.matches('input:not([type=file]), select, textarea')) return;
+    recovery?.remove();
+    Drafts.setStatus(status, 'dirty', 'Ungespeicherte Änderungen');
+    flush = Drafts.schedule(kind, recordId, snapshot(), version, status);
+  }
+  overlay.addEventListener('input', changed);
+  overlay.addEventListener('change', changed);
+  overlay.addEventListener('modalclose', () => flush?.(), { once: true });
+  Drafts.get(kind, recordId).then(draft => {
+    if (!overlay.isConnected || flush || !draft?.content) return;
+    recovery = document.createElement('div');
+    recovery.className = 'form-status local';
+    recovery.innerHTML = 'Lokaler Entwurf vorhanden. <button type="button" class="btn btn-ghost btn-sm">Fortsetzen</button> <button type="button" class="btn btn-ghost btn-sm">Verwerfen</button>';
+    const [resume, discard] = recovery.querySelectorAll('button');
+    resume.onclick = () => {
+      apply(draft.content);
+      recovery.remove();
+      Drafts.setStatus(status, 'local', 'Lokaler Entwurf wiederhergestellt');
+    };
+    discard.onclick = async () => {
+      try { await Drafts.remove(kind, recordId); recovery.remove(); }
+      catch { Drafts.setStatus(status, 'error', 'Entwurf konnte nicht verworfen werden'); }
+    };
+    status.after(recovery);
+  }).catch(() => {
+    if (overlay.isConnected) Drafts.setStatus(status, 'error', 'Lokaler Entwurf konnte nicht geladen werden');
   });
-  Drafts.get(kind, recordId).then(draft => { if (active && draft?.content && confirm('Ein lokaler Entwurf wurde gefunden. Fortsetzen?')) { apply(draft.content); Drafts.setStatus(statusId, 'local', `Entwurf vom ${new Date(draft.updatedAt).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'})} wiederhergestellt`); } });
-  const maxInterval = setInterval(() => { if (active && dirty && Date.now() - lastSave >= 10000) write(); }, 1000);
-  return () => { active=false; clearInterval(maxInterval); Drafts.cancel(kind, recordId); };
 }
 
 
@@ -533,7 +557,10 @@ Pages.invoices = function() {
   return `
     <div class="section-header">
       <div><div class="section-title">Rechnungen</div><div class="section-sub">${yr}</div></div>
-      <button class="btn btn-primary btn-sm" onclick="openInvoiceModal(null,'${activeTab}')">+ Neue Rechnung</button>
+      <div>
+        ${activeTab === 'issued' ? '<button class="btn btn-ghost btn-sm" onclick="openInvoiceModal(null,\'issued\',true)">Historische Rechnung erfassen</button>' : ''}
+        <button class="btn btn-primary btn-sm" onclick="openInvoiceModal(null,'${activeTab}')">+ Neue Rechnung</button>
+      </div>
     </div>
     <div class="tabs">
       ${tabs.map(t=>`<div class="tab ${activeTab===t.id?'active':''}" onclick="window._invoiceTab='${t.id}';UI.render('invoices')">${t.label}</div>`).join('')}
@@ -567,49 +594,158 @@ function invoiceTable(list, type) {
 }
 function renderLineItemsEditor(lines) {
   const normalized = (lines && lines.length ? lines : [{ id: uid(), positionNumber: 1, description: '', quantity: 1, unit: (State.get().settings.invoice||defaultInvoiceSettings()).defaultUnit || 'h', unitPrice: 0, vatRate: 0 }]);
-  return `<div class="invoice-line-grid invoice-line-head"><div>Pos.</div><div>Beschreibung</div><div>Menge</div><div>Einheit</div><div>Preis</div><div>USt.-Satz</div><div></div></div>${normalized.map((line, idx) => `<div class="invoice-line-grid" data-line-row="${idx}"><div><input type="number" data-line-field="positionNumber" value="${esc(line.positionNumber || idx+1)}"></div><div><textarea data-line-field="description" style="min-height:42px">${esc(line.description || '')}</textarea></div><div><input type="number" data-line-field="quantity" step="0.01" min="0.01" value="${esc(line.quantity || 1)}"></div><div><input type="text" data-line-field="unit" value="${esc(line.unit || 'h')}"></div><div><input type="number" data-line-field="unitPrice" step="0.01" min="0" value="${esc(line.unitPrice || 0)}"></div><div><select data-line-field="vatRate"><option value="0" ${(line.vatRate||0)===0?'selected':''}>0%</option>${(State.get().settings.vatRates||DEFAULT_VAT_RATES).map(v=>`<option value="${v.rate}" ${Number(line.vatRate)===Number(v.rate)?'selected':''}>${v.label}</option>`).join('')}</select></div><div><button class="btn btn-ghost btn-icon btn-sm" onclick="removeInvoiceLine(${idx})">✕</button></div></div>`).join('')}`;
+  return `<div class="invoice-line-grid invoice-line-head"><div>Pos.</div><div>Beschreibung</div><div>Menge</div><div>Einheit</div><div>Preis</div><div>USt.-Satz</div><div></div></div>${normalized.map((line, idx) => `<div class="invoice-line-grid" data-line-row="${idx}" data-line-id="${escAttr(line.id)}"><div><input type="number" data-line-field="positionNumber" value="${esc(line.positionNumber || idx+1)}"></div><div><textarea data-line-field="description" style="min-height:42px">${esc(line.description || '')}</textarea></div><div><input type="number" data-line-field="quantity" step="0.01" min="0.01" value="${esc(line.quantity || 1)}"></div><div><input type="text" data-line-field="unit" value="${esc(line.unit || 'h')}"></div><div><input type="number" data-line-field="unitPrice" step="0.01" min="0" value="${esc(line.unitPrice || 0)}"></div><div><select data-line-field="vatRate"><option value="0" ${(line.vatRate||0)===0?'selected':''}>0%</option>${(State.get().settings.vatRates||DEFAULT_VAT_RATES).map(v=>`<option value="${v.rate}" ${Number(line.vatRate)===Number(v.rate)?'selected':''}>${v.label}</option>`).join('')}</select></div><div><button class="btn btn-ghost btn-icon btn-sm" onclick="removeInvoiceLine(${idx})">✕</button></div></div>`).join('')}`;
 }
-function openInvoiceModal(id, type) {
-  const s = State.get(); const arr = type==='issued' ? s.invoicesIssued : s.invoicesReceived; const existing = id ? arr.find(i=>i.id===id) : null; const cfg = s.settings.invoice || defaultInvoiceSettings(); const cpType = type==='issued' ? 'customer' : 'supplier'; const invoiceNumber = existing?.number || (type==='issued' ? '' : `EING-${String((s.invoicesReceived||[]).length+1).padStart(4,'0')}`); const issueDate = existing?.issueDate || dateStr(); const vatTreatment = existing?.vatTreatment || (type==='issued' ? 'eu_b2b_rc_income' : 'domestic_taxable_expense');
-  const body = `<div id="invoice-save-status" class="form-status" aria-live="polite">Ungespeicherte Änderungen</div><div class="form-row form-row-3"><div class="form-group"><label>Rechnungsnummer ${type==='issued'&&!existing?'(wird zentral vergeben)':'*'}</label><input type="text" id="if-num" value="${esc(invoiceNumber)}" ${type==='issued'&&!existing?'readonly placeholder="Wird beim finalen Speichern vergeben"':''}></div><div class="form-group"><label>Geschäftspartner *</label><select id="if-cp" onchange="prefillInvoiceCounterparty()">${counterpartyOptions(cpType)}</select></div><div class="form-group"><label>Status</label><select id="if-status"><option value="draft" ${existing?.status==='draft'?'selected':''}>Entwurf</option><option value="unpaid" ${!existing || existing?.status==='unpaid'?'selected':''}>Offen</option><option value="paid" ${existing?.status==='paid'?'selected':''}>Bezahlt</option><option value="partial" ${existing?.status==='partial'?'selected':''}>Teilbezahlt</option><option value="cancelled" ${existing?.status==='cancelled'?'selected':''}>Storniert</option></select></div></div><div class="form-row form-row-3"><div class="form-group"><label>Ausstellungsdatum *</label><input type="date" id="if-issue" value="${issueDate}"></div><div class="form-group"><label>Fälligkeitsdatum *</label><input type="date" id="if-due" value="${existing?.dueDate || addDays(issueDate, cfg.dueDays || 15)}"></div><div class="form-group"><label>Ansprechpartner</label><input type="text" id="if-contact" value="${esc(existing?.contactPerson || '')}"></div></div><div class="form-row form-row-2"><div class="form-group"><label>Leistungszeitraum von</label><input type="date" id="if-spf" value="${existing?.servicePeriodFrom || issueDate}"></div><div class="form-group"><label>Leistungszeitraum bis</label><input type="date" id="if-spt" value="${existing?.servicePeriodTo || issueDate}"></div></div><div class="form-row form-row-2"><div class="form-group"><label>Steuerliche Einordnung</label><select id="if-vt">${vatTreatmentOptions(type==='issued' ? 'income' : 'expense')}</select></div><div class="form-group"><label>Währung</label><input type="text" id="if-currency" value="${esc(existing?.currency || s.settings.currency || 'EUR')}"></div></div><div class="form-group"><label>Einleitungstext</label><textarea id="if-intro">${esc(existing?.introText || cfg.standardIntroText || '')}</textarea></div><div class="form-group"><label>Zahlungsbedingungen</label><textarea id="if-payterms">${esc(existing?.paymentTermsText || cfg.standardPaymentTerms || '')}</textarea></div><div class="form-group"><label>Steuerhinweis</label><textarea id="if-taxnote">${esc(existing?.taxNoteText || (vatTreatment==='eu_b2b_rc_income' ? cfg.standardReverseChargeNote : cfg.standardVatNote || ''))}</textarea></div><div class="form-group"><label>Grußformel</label><textarea id="if-closing">${esc(existing?.closingText || cfg.standardClosingText || '')}</textarea></div><hr class="sep"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><div class="card-title" style="margin-bottom:0">Positionen</div><button class="btn btn-ghost btn-sm" onclick="addInvoiceLine()">+ Position</button></div><div id="invoice-lines-editor">${renderLineItemsEditor(existing?.lineItems)}</div><div class="info-bar" id="invoice-totals-preview" style="margin-top:14px"></div><div class="form-group"><label>Interne Notiz</label><textarea id="if-note">${esc(existing?.internalNote || '')}</textarea></div>`;
-  openModal(existing?'Rechnung bearbeiten':'Neue Rechnung', body, `<button class="btn btn-ghost btn-sm" onclick="closeModal()">Abbrechen</button>${type==='issued' ? `<button class="btn btn-ghost btn-sm" onclick="previewInvoiceDraft(${id?`'${id}'`:'null'},'${type}')">Vorschau</button>` : ''}<button class="btn btn-primary btn-sm" onclick="saveInvoice(${id?`'${id}'`:'null'},'${type}')">Speichern</button>`, 'wide');
-  setTimeout(()=>{ const cpEl=document.getElementById('if-cp'); if(cpEl) cpEl.value = existing?.counterpartyId || ''; document.getElementById('if-vt').value = vatTreatment; bindInvoiceEditorEvents(); updateInvoiceTotalsPreview(); bindDraftAutoSave(`invoice-${type}`, existing?.id || 'new', existing?.version, 'invoice-save-status', () => draftInvoiceFromForm(existing?.id, type), applyInvoiceDraft); }, 20);
+function openInvoiceModal(id, type, historical = false) {
+  const s = State.get();
+  const invoices = type === 'issued' ? s.invoicesIssued : s.invoicesReceived;
+  const existing = invoices.find(invoice => invoice.id === id);
+  if (id && !existing) return;
+  const cfg = s.settings.invoice || defaultInvoiceSettings();
+  const cpType = type === 'issued' ? 'customer' : 'supplier';
+  const autoNumber = type === 'issued' && !existing && !historical;
+  const invoiceNumber = existing?.number || '';
+  const issueDate = existing?.issueDate || (historical ? '' : dateStr());
+  const vatTreatment = existing?.vatTreatment || (type === 'issued' ? 'eu_b2b_rc_income' : 'domestic_taxable_expense');
+  const draftKind = historical ? 'invoice-issued-historical' : `invoice-${type}`;
+  const draftId = existing?.id || 'new';
+  const recordId = existing?.id || uid();
+  const body = `<div id="invoice-save-status" class="form-status" aria-live="polite">Ungespeicherte Änderungen</div><div class="form-row form-row-3"><div class="form-group"><label>Rechnungsnummer ${autoNumber ? '(wird zentral vergeben)' : '*'}</label><input type="text" id="if-num" value="${escAttr(invoiceNumber)}" ${autoNumber ? 'readonly placeholder="Wird beim Speichern vergeben"' : ''}></div><div class="form-group"><label>Geschäftspartner *</label><select id="if-cp" onchange="prefillInvoiceCounterparty()">${counterpartyOptions(cpType)}</select></div><div class="form-group"><label>Status</label><select id="if-status"><option value="unpaid" ${!existing || existing?.status==='unpaid'?'selected':''}>Offen</option><option value="paid" ${existing?.status==='paid'?'selected':''}>Bezahlt</option><option value="partial" ${existing?.status==='partial'?'selected':''}>Teilbezahlt</option><option value="cancelled" ${existing?.status==='cancelled'?'selected':''}>Storniert</option></select></div></div><div class="form-row form-row-3"><div class="form-group"><label>Ausstellungsdatum *</label><input type="date" id="if-issue" value="${issueDate}" required></div><div class="form-group"><label>Fälligkeitsdatum *</label><input type="date" id="if-due" value="${existing?.dueDate || addDays(issueDate, cfg.dueDays || 15)}" required></div><div class="form-group"><label>Ansprechpartner</label><input type="text" id="if-contact" value="${esc(existing?.contactPerson || '')}"></div></div><div class="form-row form-row-2"><div class="form-group"><label>Leistungszeitraum von</label><input type="date" id="if-spf" value="${existing?.servicePeriodFrom || issueDate}"></div><div class="form-group"><label>Leistungszeitraum bis</label><input type="date" id="if-spt" value="${existing?.servicePeriodTo || issueDate}"></div></div><div class="form-row form-row-2"><div class="form-group"><label>Steuerliche Einordnung</label><select id="if-vt">${vatTreatmentOptions(type==='issued' ? 'income' : 'expense')}</select></div><div class="form-group"><label>Währung</label><input type="text" id="if-currency" value="${esc(existing?.currency || s.settings.currency || 'EUR')}"></div></div><div class="form-group"><label>Einleitungstext</label><textarea id="if-intro">${esc(existing?.introText || cfg.standardIntroText || '')}</textarea></div><div class="form-group"><label>Zahlungsbedingungen</label><textarea id="if-payterms">${esc(existing?.paymentTermsText || cfg.standardPaymentTerms || '')}</textarea></div><div class="form-group"><label>Steuerhinweis</label><textarea id="if-taxnote">${esc(existing?.taxNoteText || (vatTreatment==='eu_b2b_rc_income' ? cfg.standardReverseChargeNote : cfg.standardVatNote || ''))}</textarea></div><div class="form-group"><label>Grußformel</label><textarea id="if-closing">${esc(existing?.closingText || cfg.standardClosingText || '')}</textarea></div><hr class="sep"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><div class="card-title" style="margin-bottom:0">Positionen</div><button class="btn btn-ghost btn-sm" onclick="addInvoiceLine()">+ Position</button></div><div id="invoice-lines-editor">${renderLineItemsEditor(existing?.lineItems)}</div><div class="info-bar" id="invoice-totals-preview" style="margin-top:14px"></div><div class="form-group"><label>Interne Notiz</label><textarea id="if-note">${esc(existing?.internalNote || '')}</textarea></div>`;
+  const title = existing ? 'Rechnung bearbeiten' : historical ? 'Historische Rechnung erfassen' : 'Neue Rechnung';
+  openModal(title, body, `<button class="btn btn-ghost btn-sm" onclick="closeModal()">Abbrechen</button>${type === 'issued' ? '<button id="invoice-preview-button" class="btn btn-ghost btn-sm">Vorschau</button>' : ''}<button id="invoice-save-button" class="btn btn-primary btn-sm">Speichern</button>`, 'wide');
+  const overlay = document.getElementById('modal-overlay');
+  overlay.dataset.invoiceType = type;
+  document.getElementById('if-cp').value = existing?.counterpartyId || '';
+  document.getElementById('if-vt').value = vatTreatment;
+  document.getElementById('if-issue').addEventListener('input', event => {
+    const previousDate = event.target.defaultValue;
+    const newDate = event.target.value;
+    const due = document.getElementById('if-due');
+    const dueDays = cfg.dueDays || 15;
+    if (!due.value || due.value === addDays(previousDate, dueDays)) due.value = addDays(newDate, dueDays);
+    for (const fieldId of ['if-spf', 'if-spt']) {
+      const field = document.getElementById(fieldId);
+      if (!field.value || field.value === previousDate) field.value = newDate;
+    }
+    event.target.defaultValue = newDate;
+  });
+  bindInvoiceEditorEvents();
+  updateInvoiceTotalsPreview();
+  const readInvoice = () => draftInvoiceFromForm(recordId, type);
+  bindDraftAutoSave(draftKind, draftId, existing?.version, 'invoice-save-status', readInvoice, applyInvoiceDraft);
+  const preview = document.getElementById('invoice-preview-button');
+  if (preview) preview.onclick = () => previewInvoiceDraft(readInvoice());
+  const save = document.getElementById('invoice-save-button');
+  let lastPayload;
+  let saveKey;
+  save.onclick = () => {
+    const invoice = { ...readInvoice(), historical, version: existing?.version };
+    const payload = JSON.stringify(invoice, (key, value) =>
+      key === 'updatedAt' || key === 'createdAt' ? undefined : value);
+    if (payload !== lastPayload) { lastPayload = payload; saveKey = uid(); }
+    return saveInvoice({ ...invoice, idempotencyKey: saveKey }, type, draftKind, draftId, save, overlay);
+  };
 }
 window.openInvoiceModal = openInvoiceModal;
 function bindInvoiceEditorEvents() { document.querySelectorAll('#invoice-lines-editor input, #invoice-lines-editor select, #invoice-lines-editor textarea, #if-vt').forEach(el => { el.oninput = () => { syncTaxNoteSuggestion(); updateInvoiceTotalsPreview(); }; el.onchange = () => { syncTaxNoteSuggestion(); updateInvoiceTotalsPreview(); }; }); }
 function prefillInvoiceCounterparty() { const cp = getCounterpartyById(document.getElementById('if-cp')?.value || ''); if (!cp) return; const contact = document.getElementById('if-contact'); if (contact && !contact.value) contact.value = cp.contactPerson || ''; }
 window.prefillInvoiceCounterparty = prefillInvoiceCounterparty;
 function collectInvoiceLines() { return [...document.querySelectorAll('#invoice-lines-editor [data-line-row]')].map((row, idx) => { const get = name => row.querySelector(`[data-line-field="${name}"]`)?.value; return { id: row.dataset.lineId || uid(), positionNumber: parseInt(get('positionNumber') || idx + 1, 10), description: get('description') || '', quantity: parseFloat(get('quantity') || 0), unit: get('unit') || 'h', unitPrice: parseFloat(get('unitPrice') || 0), vatRate: parseFloat(get('vatRate') || 0), }; }).filter(line => line.description || line.quantity || line.unitPrice); }
-function draftInvoiceFromForm(id, type) { const s = State.get(); const cp = getCounterpartyById(document.getElementById('if-cp').value || ''); return normalizeInvoice({ id: id || uid(), number: document.getElementById('if-num').value, invoiceNumber: document.getElementById('if-num').value, deferNumber: type==='issued' && !id && !document.getElementById('if-num').value, counterpartyId: document.getElementById('if-cp').value, issueDate: document.getElementById('if-issue').value, dueDate: document.getElementById('if-due').value, servicePeriodFrom: document.getElementById('if-spf').value, servicePeriodTo: document.getElementById('if-spt').value, contactPerson: document.getElementById('if-contact').value, status: document.getElementById('if-status').value, currency: document.getElementById('if-currency').value || s.settings.currency || 'EUR', vatTreatment: document.getElementById('if-vt').value, introText: document.getElementById('if-intro').value, paymentTermsText: document.getElementById('if-payterms').value, taxNoteText: document.getElementById('if-taxnote').value, closingText: document.getElementById('if-closing').value, internalNote: document.getElementById('if-note').value, lineItems: collectInvoiceLines(), recipientSnapshot: cp ? { customerName: cp.name || '', addressLine1: cp.address || '', addressLine2: cp.address2 || '', zip: cp.zip || '', city: cp.city || '', country: cp.country || '', vatId: cp.vatNumber || '', contactPerson: document.getElementById('if-contact').value || cp.contactPerson || '', } : undefined, reverseCharge: document.getElementById('if-vt').value === 'eu_b2b_rc_income', vatExempt: document.getElementById('if-vt').value === 'vat_exempt', updatedAt: now() }, type); }
+function draftInvoiceFromForm(id, type) {
+  const value = field => document.getElementById(`if-${field}`).value;
+  const cp = getCounterpartyById(value('cp'));
+  const number = value('num').trim();
+  const issueDate = value('issue');
+  const dueDate = value('due');
+  const vatTreatment = value('vt');
+  const lineItems = collectInvoiceLines();
+  const invoice = normalizeInvoice({
+    id, number, deferNumber: !number && document.getElementById('if-num').readOnly,
+    counterpartyId: value('cp'), issueDate, dueDate,
+    servicePeriodFrom: value('spf'), servicePeriodTo: value('spt'),
+    contactPerson: value('contact'), status: value('status'),
+    currency: value('currency') || State.get().settings.currency || 'EUR',
+    vatTreatment, introText: value('intro'), paymentTermsText: value('payterms'),
+    taxNoteText: value('taxnote'), closingText: value('closing'), internalNote: value('note'),
+    lineItems, recipientSnapshot: cp ? { ...cp, customerName: cp.name, contactPerson: value('contact') || cp.contactPerson } : undefined,
+    reverseCharge: vatTreatment === 'eu_b2b_rc_income', vatExempt: vatTreatment === 'vat_exempt',
+  }, type);
+  // Preserve unfinished fields for draft recovery and final validation.
+  return { ...invoice, number, invoiceNumber: number, issueDate, dueDate,
+    lineItems: invoice.lineItems.slice(0, lineItems.length).map((line, index) => ({
+      ...line, description: lineItems[index].description, quantity: lineItems[index].quantity,
+    })) };
+}
 function applyInvoiceDraft(inv) {
   const values={ 'if-num':inv.number, 'if-cp':inv.counterpartyId, 'if-issue':inv.issueDate, 'if-due':inv.dueDate, 'if-spf':inv.servicePeriodFrom, 'if-spt':inv.servicePeriodTo, 'if-contact':inv.contactPerson, 'if-status':inv.status, 'if-currency':inv.currency, 'if-vt':inv.vatTreatment, 'if-intro':inv.introText, 'if-payterms':inv.paymentTermsText, 'if-taxnote':inv.taxNoteText, 'if-closing':inv.closingText, 'if-note':inv.internalNote };
   Object.entries(values).forEach(([id,value])=>{const el=document.getElementById(id);if(el&&value!=null)el.value=value;});
+  const issue = document.getElementById('if-issue');
+  issue.defaultValue = issue.value;
+  const status = document.getElementById('if-status');
+  if (!status.value) status.value = 'unpaid';
   const editor=document.getElementById('invoice-lines-editor'); if(editor){editor.innerHTML=renderLineItemsEditor(inv.lineItems);bindInvoiceEditorEvents();} updateInvoiceTotalsPreview();
 }
-function updateInvoiceTotalsPreview() { const box = document.getElementById('invoice-totals-preview'); if (!box) return; const inv = draftInvoiceFromForm(null, window._invoiceTab || 'issued'); box.innerHTML = `<strong>Summen:</strong> Netto ${fmtMoney(inv.subtotalNet)} · USt. ${fmtMoney(inv.totalVat)} · Gesamt ${fmtMoney(inv.totalGross)} <span class="muted">· ${esc(invoiceTaxLabel(inv))}</span>`; }
+function updateInvoiceTotalsPreview() { const box = document.getElementById('invoice-totals-preview'); if (!box) return; const inv = draftInvoiceFromForm(null, box.closest('.modal-overlay').dataset.invoiceType); box.innerHTML = `<strong>Summen:</strong> Netto ${fmtMoney(inv.subtotalNet)} · USt. ${fmtMoney(inv.totalVat)} · Gesamt ${fmtMoney(inv.totalGross)} <span class="muted">· ${esc(invoiceTaxLabel(inv))}</span>`; }
 function syncTaxNoteSuggestion() { const vatTreatment = document.getElementById('if-vt')?.value; const field = document.getElementById('if-taxnote'); const cfg = State.get().settings.invoice || defaultInvoiceSettings(); if (!field) return; if (vatTreatment === 'eu_b2b_rc_income' && (!field.value || field.dataset.auto === 'true')) { field.value = cfg.standardReverseChargeNote || ''; field.dataset.auto = 'true'; } else if (vatTreatment !== 'eu_b2b_rc_income' && (!field.value || field.dataset.auto === 'true')) { field.value = cfg.standardVatNote || ''; field.dataset.auto = 'true'; } }
-window.addInvoiceLine = function() { const c=document.getElementById('invoice-lines-editor'); const lines=collectInvoiceLines(); lines.push({ id: uid(), positionNumber: lines.length + 1, description: '', quantity: 1, unit: (State.get().settings.invoice||defaultInvoiceSettings()).defaultUnit || 'h', unitPrice: 0, vatRate: 0 }); c.innerHTML = renderLineItemsEditor(lines); bindInvoiceEditorEvents(); updateInvoiceTotalsPreview(); };
-window.removeInvoiceLine = function(idx) { const c=document.getElementById('invoice-lines-editor'); const lines=collectInvoiceLines(); lines.splice(idx,1); c.innerHTML = renderLineItemsEditor(lines.length ? lines : null); bindInvoiceEditorEvents(); updateInvoiceTotalsPreview(); };
-window.previewInvoiceDraft = function(id, type) { const inv = draftInvoiceFromForm(id, type); const errors = Validate.invoice(inv); if (errors.length) { showToast(errors[0], 'error'); return; } openModal(`Rechnung ${inv.number} – Vorschau`, generateInvoiceDocument(inv), `<button class="btn btn-ghost btn-sm" onclick="closeModal()">Schließen</button>`, 'wide'); };
-window.saveInvoice = async function(id, type) {
-  const button = document.querySelector('.modal-footer .btn-primary'); if (button?.disabled) return; if (button) button.disabled=true;
-  const inv = draftInvoiceFromForm(id, type);
-  if (id) {
-    const current = (type === 'issued' ? State.get().invoicesIssued : State.get().invoicesReceived).find(item => item.id === id);
-    inv.version = current?.version ?? null;
-  }
-  const errors = Validate.invoice(inv);
-  if (errors.length) { showToast(errors[0], 'error'); if(button)button.disabled=false; return; }
-  Drafts.setStatus('invoice-save-status','saving','Speichert …');
+window.addInvoiceLine = function() { const c=document.getElementById('invoice-lines-editor'); const lines=collectInvoiceLines(); lines.push({ id: uid(), positionNumber: lines.length + 1, description: '', quantity: 1, unit: (State.get().settings.invoice||defaultInvoiceSettings()).defaultUnit || 'h', unitPrice: 0, vatRate: 0 }); c.innerHTML = renderLineItemsEditor(lines); bindInvoiceEditorEvents(); updateInvoiceTotalsPreview(); c.querySelector('input')?.dispatchEvent(new Event('input', { bubbles: true })); };
+window.removeInvoiceLine = function(idx) { const c=document.getElementById('invoice-lines-editor'); const lines=collectInvoiceLines(); lines.splice(idx,1); c.innerHTML = renderLineItemsEditor(lines.length ? lines : null); bindInvoiceEditorEvents(); updateInvoiceTotalsPreview(); c.querySelector('input')?.dispatchEvent(new Event('input', { bubbles: true })); };
+function previewInvoiceDraft(invoice) {
+  const errors = Validate.invoice(invoice);
+  if (errors.length) return showToast(errors[0], 'error');
+  const dialog = document.createElement('dialog');
+  dialog.className = 'modal modal-wide';
+  dialog.setAttribute('aria-label', 'Rechnungsvorschau');
+  dialog.innerHTML = `<div class="modal-header"><div class="modal-title">Rechnungsvorschau</div><form method="dialog"><button class="btn btn-ghost btn-sm">Zurück zur Rechnung</button></form></div><div class="modal-body">${generateInvoiceDocument(invoice)}</div>`;
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.getElementById('modal-overlay').append(dialog);
+  dialog.showModal();
+}
+
+async function saveInvoice(invoice, type, draftKind, draftId, button, overlay) {
+  if (button.disabled) return;
+  const errors = Validate.invoice(invoice);
+  if (errors.length) return showToast(errors[0], 'error');
+  const status = overlay.querySelector('#invoice-save-status');
+  button.disabled = true;
+  overlay.inert = true;
+  Drafts.setStatus(status, 'saving', 'Speichert …');
   try {
     let saved;
-    if(type==='issued') { const result=await Persistence.saveIssuedInvoice(inv); saved={...normalizeInvoice(result.invoice, 'issued'), linkedTransactionId:result.transactionId}; }
-    else saved=await Persistence.saveEntity('invoicesReceived', inv);
-    State.set(s=>{const arr=type==='issued'?s.invoicesIssued:s.invoicesReceived;const i=arr.findIndex(x=>x.id===saved.id);if(i>=0)arr[i]=saved;else arr.push(saved);});
-    Drafts.cancel(`invoice-${type}`,id||'new'); await Drafts.remove(`invoice-${type}`,id||'new');
-    closeModal();showToast('Rechnung zentral gespeichert','success');UI.render('invoices');
-  } catch(error) { Drafts.setStatus('invoice-save-status',error.code==='VERSION_CONFLICT'?'conflict':'error',error.code==='VERSION_CONFLICT'?'Neuere Version vorhanden – Eingaben wurden lokal behalten.':`Speichern fehlgeschlagen: ${error.message}`);if(button)button.disabled=false; }
-};
+    let transaction;
+    if (type === 'issued') {
+      const result = await Persistence.saveIssuedInvoice(invoice);
+      saved = normalizeInvoice(result.invoice, 'issued');
+      transaction = result.transaction;
+    } else {
+      saved = await Persistence.saveEntity('invoicesReceived', invoice);
+    }
+    State.set(s => {
+      const list = type === 'issued' ? s.invoicesIssued : s.invoicesReceived;
+      const index = list.findIndex(item => item.id === saved.id);
+      if (index >= 0) list[index] = saved;
+      else list.push(saved);
+      if (transaction) {
+        const txIndex = s.transactions.findIndex(item => item.id === transaction.id);
+        if (txIndex >= 0) s.transactions[txIndex] = transaction;
+        else s.transactions.push(transaction);
+      }
+    });
+    try { await Drafts.remove(draftKind, draftId); }
+    catch { showToast('Der lokale Entwurf konnte nicht entfernt werden', 'warn'); }
+    if (overlay.isConnected) closeModal();
+    const savedYear = saved.issueDate.slice(0, 4);
+    const isOtherYear = String(State.get().settings.accountingYear) !== savedYear;
+    showToast(isOtherYear ? `Rechnung für ${savedYear} zentral gespeichert` : 'Rechnung zentral gespeichert', 'success');
+    if (UI.currentTab === 'invoices') UI.render('invoices');
+  } catch (error) {
+    const message = error.code === '23505'
+      ? 'Diese Rechnungsnummer ist bereits vergeben.'
+      : `Speichern fehlgeschlagen: ${error.message}`;
+    Drafts.setStatus(status, error.code === 'VERSION_CONFLICT' ? 'conflict' : 'error', message);
+    overlay.inert = false;
+    button.disabled = false;
+  }
+}
 window.markInvoicePaid = async function(id, type) { const arr=type==='issued'?State.get().invoicesIssued:State.get().invoicesReceived; const inv=arr.find(i=>i.id===id); if(!inv)return; try { const changed={...inv,status:'paid',updatedAt:now()}; let saved; if(type==='issued') saved=(await Persistence.saveIssuedInvoice(changed)).invoice; else saved=await Persistence.saveEntity('invoicesReceived',changed); State.set(s=>{const list=type==='issued'?s.invoicesIssued:s.invoicesReceived;const i=list.findIndex(x=>x.id===id);list[i]=saved;}); showToast('Rechnung als bezahlt markiert','success');UI.render('invoices'); } catch(error) { showToast(`Speichern fehlgeschlagen: ${error.message}`,'error'); } };
 window.deleteInvoice = function(_id, _type) { showToast('Rechnungen werden aus Gründen der Nachvollziehbarkeit nicht gelöscht. Bitte stornieren.', 'warn'); };
 
