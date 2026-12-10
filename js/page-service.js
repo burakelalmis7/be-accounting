@@ -62,6 +62,7 @@ Pages.dashboard = function() {
         <div style="margin-top:10px">
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Einnahmen</span><span class="mono">${fmtMoney(tax.revenue)}</span></div>
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Abzugsfähige Ausgaben</span><span class="mono">${fmtMoney(tax.expenses)}</span></div>
+          <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Steuerliche Abschreibungen (AfA)</span><span class="mono">${fmtMoney(tax.depreciation)}</span></div>
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Nicht abzugsfähige Ausgaben</span><span class="mono">${fmtMoney(tax.nonDeductibleExpenses)}</span></div>
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Bemessungsgrundlage</span><span class="mono">${fmtMoney(tax.taxBase)}</span></div>
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Steuersatz</span><span class="mono">${fmtPct(tax.rate)}</span></div>
@@ -752,16 +753,18 @@ window.deleteInvoice = function(_id, _type) { showToast('Rechnungen werden aus G
 // ── ANLAGEVERMÖGEN ─────────────────────────────────────────
 Pages.assets = function() {
   const s = State.get();
+  const year = s.settings.accountingYear;
   return `
     <div class="section-header">
       <div><div class="section-title">Anlagevermögen</div><div class="section-sub">${s.assets.length} Einträge</div></div>
       <button class="btn btn-primary btn-sm" onclick="openAssetModal()">+ Neues Wirtschaftsgut</button>
     </div>
     ${s.assets.length ? `<div class="card" style="padding:0"><div class="table-wrap"><table>
-      <thead><tr><th>Bezeichnung</th><th>Datum</th><th>Kategorie</th><th class="text-right">Anschaffungskosten</th><th>Nutzungsdauer</th><th class="text-right">Jährl. AfA</th><th></th></tr></thead>
+      <thead><tr><th>Bezeichnung</th><th>Datum</th><th>Kategorie</th><th class="text-right">Anschaffungskosten</th><th>Nutzungsdauer</th><th class="text-right">Jährl. AfA</th><th class="text-right">AfA in KSt-Schätzung ${year}</th><th></th></tr></thead>
       <tbody>
       ${s.assets.map(a=>{
         const dep = Tax.assetDepreciation(a);
+        const taxDep = Tax.assetTaxDepreciation(a, year);
         return `<tr>
           <td>${esc(a.name)}</td>
           <td class="mono">${fmtDate(a.purchaseDate)}</td>
@@ -769,6 +772,7 @@ Pages.assets = function() {
           <td class="text-right mono">${fmtMoney(a.acquisitionCost)}</td>
           <td class="text-center">${a.depreciationYears} Jahre</td>
           <td class="text-right mono">${fmtMoney(dep.annual)}</td>
+          <td class="text-right mono">${fmtMoney(taxDep)}</td>
           <td style="white-space:nowrap">
             <button class="btn btn-ghost btn-icon btn-sm" onclick="openAssetModal('${a.id}')">✎</button>
             <button class="btn btn-ghost btn-icon btn-sm" onclick="deleteAsset('${a.id}')" style="color:var(--red)">✕</button>
@@ -791,25 +795,33 @@ function openAssetModal(id) {
        <div class="form-group"><label>Anschaffungskosten (€) *</label><input type="number" id="a-cost" value="${a?.acquisitionCost||''}" step="0.01" min="0.01"></div>
        <div class="form-group"><label>Nutzungsdauer (Jahre) *</label><input type="number" id="a-yrs" value="${a?.depreciationYears||4}" min="1" max="40"></div>
      </div>
+     <div class="form-row form-row-2">
+       <div class="form-group"><label for="a-afastart">Inbetriebnahme (AfA)</label><input type="date" id="a-afastart" value="${escAttr(a?.depreciationStartDate || '')}"></div>
+       <div class="form-group"><label for="a-tax-share">Steuerlich ansetzbarer AfA-Anteil (%)</label><input type="number" id="a-tax-share" value="${escAttr(String(a?.taxDepreciationPercent ?? ''))}" min="0" max="100" step="0.01"></div>
+     </div>
      <div class="form-group"><label>Notiz</label><textarea id="a-desc">${esc(a?.description||'')}</textarea></div>`,
     `<button class="btn btn-ghost btn-sm" onclick="closeModal()">Abbrechen</button>
      <button class="btn btn-primary btn-sm" onclick="saveAsset(${id?`'${id}'`:'null'})">Speichern</button>`);
 }
 window.openAssetModal = openAssetModal;
 window.saveAsset = async function(id) {
+  const existing = id ? State.get().assets.find(x => x.id === id) : null;
+  if (id && !existing) return;
+  const taxShare = document.getElementById('a-tax-share');
   const a = {
+    ...existing,
     id: id||uid(), name: document.getElementById('a-name').value,
     purchaseDate: document.getElementById('a-date').value,
     category: document.getElementById('a-cat').value,
     acquisitionCost: parseFloat(document.getElementById('a-cost').value)||0,
-    depreciationYears: parseInt(document.getElementById('a-yrs').value)||4,
+    depreciationYears: document.getElementById('a-yrs').valueAsNumber,
+    depreciationStartDate: document.getElementById('a-afastart').value || null,
+    taxDepreciationPercent: taxShare.value === '' ? null : taxShare.valueAsNumber,
     description: document.getElementById('a-desc').value,
-    createdAt: id?undefined:now(), updatedAt: now(),
+    createdAt: existing?.createdAt || now(), updatedAt: now(),
   };
   const errors = Validate.asset(a);
   if (errors.length) { showToast(errors[0], 'error'); return; }
-  const existing = id ? State.get().assets.find(x => x.id === id) : null;
-  if (existing) Object.assign(a, { version: existing.version, createdAt: existing.createdAt });
   try { const saved=await Persistence.saveEntity('assets', a); State.set(s=>{const i=s.assets.findIndex(x=>x.id===saved.id);if(i>=0)s.assets[i]=saved;else s.assets.push(saved);}); closeModal(); showToast('Wirtschaftsgut zentral gespeichert','success'); UI.render('assets'); } catch(error) { showToast(`Speichern fehlgeschlagen: ${error.message}`,'error'); }
 };
 window.deleteAsset = function(id) {
@@ -1010,6 +1022,7 @@ Pages.taxes = function() {
         <div style="margin-top:8px">
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Steuerpflichtige Einnahmen</span><span class="mono">${fmtMoney(cit.revenue)}</span></div>
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Abzugsfähige Ausgaben</span><span class="mono">${fmtMoney(cit.expenses)}</span></div>
+          <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Steuerliche Abschreibungen (AfA)</span><span class="mono">${fmtMoney(cit.depreciation)}</span></div>
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Nicht abzugsfähige Ausgaben</span><span class="mono">${fmtMoney(cit.nonDeductibleExpenses)}</span></div>
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Gewinn</span><span class="mono">${fmtMoney(cit.profit)}</span></div>
           <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="muted">Bemessungsgrundlage</span><span class="mono">${fmtMoney(cit.taxBase)}</span></div>
@@ -1270,6 +1283,7 @@ window.exportTaxCSV = function() {
   const cit = Tax.citEstimate(s.transactions, yr);
   const rows = [['Kennzahl','Wert'],
     ['Jahr', yr],['Einnahmen (netto)', cit.revenue],['Ausgaben', cit.expenses],
+    ['Steuerliche Abschreibungen (AfA)', cit.depreciation],
     ['Gewinn', cit.profit],['Körperschaftsteuer-Basis', cit.taxBase],['Steuersatz KSt', cit.rate],
     ['Geschätzte KSt', cit.taxPayable],['Mindeststeuer', cit.minTax],
     ['Ausgangs-USt.', vat.outputVat],['Vorsteuer', vat.inputVat],['USt.-Saldo', vat.balance],

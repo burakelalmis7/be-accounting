@@ -42,7 +42,15 @@ const Validate = (() => {
     if (!a.name || !a.name.trim()) errors.push('Bezeichnung des Wirtschaftsguts ist erforderlich');
     if (!a.purchaseDate) errors.push('Anschaffungsdatum ist erforderlich');
     if (!a.acquisitionCost || isNaN(a.acquisitionCost) || a.acquisitionCost <= 0) errors.push('Anschaffungskosten sind erforderlich');
-    if (!a.depreciationYears || a.depreciationYears < 1) errors.push('Nutzungsdauer muss mindestens 1 Jahr betragen');
+    if (!Number.isInteger(a.depreciationYears) || a.depreciationYears < 1 || a.depreciationYears > 40) {
+      errors.push('Nutzungsdauer muss zwischen 1 und 40 ganzen Jahren liegen');
+    }
+    if (a.taxDepreciationPercent != null) {
+      if (!Number.isFinite(a.taxDepreciationPercent) || a.taxDepreciationPercent < 0 || a.taxDepreciationPercent > 100) {
+        errors.push('Steuerlicher AfA-Anteil muss zwischen 0 und 100 % liegen');
+      }
+      if (!a.depreciationStartDate) errors.push('Für die steuerliche AfA ist ein Inbetriebnahmedatum erforderlich');
+    }
     return errors;
   }
 

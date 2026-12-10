@@ -52,7 +52,8 @@ const Tax = (() => {
     const revenue = txYear.filter(t=>t.type==='income').reduce((s,t)=>s+(t.netAmount||0),0);
     const expenses = txYear.filter(isDeductibleExpense).reduce((s,t)=>s+(t.grossAmount||0),0);
     const nonDeductibleExpenses = txYear.filter(t => t.type === 'expense' && !isDeductibleExpense(t)).reduce((s,t)=>s+(t.grossAmount||0),0);
-    const profit = revenue - expenses;
+    const depreciation = moneyRound((state.assets || []).reduce((sum, asset) => sum + (assetTaxDepreciation(asset, year) ?? 0), 0));
+    const profit = revenue - expenses - depreciation;
     const taxBase = Math.max(0, profit);
     const rules = getCitRulesForYear(year, state.settings);
     let rate = 0.21;
@@ -62,7 +63,7 @@ const Tax = (() => {
     let minTax = 0;
     for (const r of minRules) { if (revenue <= r.revenueUpTo) { minTax = r.amount; break; } }
     const taxPayable = Math.max(citEstimated, minTax);
-    return { revenue, expenses, nonDeductibleExpenses, profit, taxBase, rate, citEstimated, minTax, taxPayable };
+    return { revenue, expenses, nonDeductibleExpenses, depreciation, profit, taxBase, rate, citEstimated, minTax, taxPayable };
   }
 
   function classifyFttTransaction(t, rules) {
@@ -143,6 +144,28 @@ const Tax = (() => {
     return { annual: cost / years, monthly: cost / years / 12, totalYears: years };
   }
 
-  return { vatSummary, citEstimate, fttSummary, classifyFttTransaction, calcVatAmounts, assetDepreciation, isManagingDirectorLoan, isDeductibleExpense };
+  function assetTaxDepreciation(asset, year) {
+    const placedInService = /^(\d{4})-(0[1-9]|1[0-2])-\d{2}$/.exec(asset.depreciationStartDate || '');
+    const share = asset.taxDepreciationPercent;
+    const years = Number(asset.depreciationYears);
+    const cost = Math.round(Number(asset.acquisitionCost) * 100);
+    if (!placedInService || !Number.isFinite(share) || share < 0 || share > 100 ||
+        !Number.isInteger(years) || years < 1 || !Number.isSafeInteger(cost) || cost <= 0) return null;
+
+    const elapsedYears = Number(year) - Number(placedInService[1]);
+    const firstMonth = Number(placedInService[2]);
+    const finalYear = years - (firstMonth === 1 ? 1 : 0);
+    if (!Number.isInteger(elapsedYears) || elapsedYears < 0 || elapsedYears > finalYear) return 0;
+
+    const annual = Math.round(cost / years);
+    const firstYear = Math.round(cost * (13 - firstMonth) / (years * 12));
+    const alreadyDepreciated = elapsedYears === 0 ? 0 : firstYear + (elapsedYears - 1) * annual;
+    const remaining = Math.max(0, cost - alreadyDepreciated);
+    // The last year absorbs the first year's unused months and rounding residual.
+    const deduction = elapsedYears === finalYear ? remaining : Math.min(remaining, elapsedYears === 0 ? firstYear : annual);
+    return Math.round(deduction * share / 100) / 100;
+  }
+
+  return { vatSummary, citEstimate, fttSummary, classifyFttTransaction, calcVatAmounts, assetDepreciation, assetTaxDepreciation, isManagingDirectorLoan, isDeductibleExpense };
 })();
 
