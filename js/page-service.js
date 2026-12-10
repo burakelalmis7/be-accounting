@@ -763,15 +763,22 @@ Pages.assets = function() {
       <thead><tr><th>Bezeichnung</th><th>Datum</th><th>Kategorie</th><th class="text-right">Anschaffungskosten</th><th>Nutzungsdauer</th><th class="text-right">Jährl. AfA</th><th class="text-right">AfA in KSt-Schätzung ${year}</th><th></th></tr></thead>
       <tbody>
       ${s.assets.map(a=>{
-        const dep = Tax.assetDepreciation(a);
-        const taxDep = Tax.assetTaxDepreciation(a, year);
+        const sold = a.status === 'disposed';
+        const saleDate = typeof a.disposedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.disposedDate) ? a.disposedDate : '';
+        const saleInfo = sold ? `
+          <div style="margin-top:4px">
+            <span class="badge badge-gray">Verkauft</span>
+            ${saleDate ? `<time class="muted" datetime="${saleDate}">${saleDate.split('-').reverse().join('.')}</time>` : ''}
+          </div>` : '';
+        const annualDep = sold ? null : Tax.assetDepreciation(a).annual;
+        const taxDep = sold ? null : Tax.assetTaxDepreciation(a, year);
         return `<tr>
-          <td>${esc(a.name)}</td>
+          <td>${esc(a.name)}${saleInfo}</td>
           <td class="mono">${fmtDate(a.purchaseDate)}</td>
           <td class="muted">${esc(a.category||'')}</td>
           <td class="text-right mono">${fmtMoney(a.acquisitionCost)}</td>
           <td class="text-center">${a.depreciationYears} Jahre</td>
-          <td class="text-right mono">${fmtMoney(dep.annual)}</td>
+          <td class="text-right mono">${fmtMoney(annualDep)}</td>
           <td class="text-right mono">${fmtMoney(taxDep)}</td>
           <td style="white-space:nowrap">
             <button class="btn btn-ghost btn-icon btn-sm" onclick="openAssetModal('${a.id}')">✎</button>
